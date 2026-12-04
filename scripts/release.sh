@@ -10,7 +10,9 @@ cd ${0:A:h:h}
 # and your dev build don't share a Photos permission entry. Afterwards the project
 # is regenerated with your local.env so dev builds keep their identity.
 trap '[[ -f local.env ]] && scripts/bootstrap.sh >/dev/null' EXIT
-WINNOW_TEAM= WINNOW_BUNDLE_PREFIX=io.github.alimuqeem xcodegen generate --quiet
+# This fork publishes under its own identifier (upstream's is io.github.alimuqeem);
+# override with WINNOW_RELEASE_BUNDLE_PREFIX if you fork this repository again.
+WINNOW_TEAM= WINNOW_BUNDLE_PREFIX="${WINNOW_RELEASE_BUNDLE_PREFIX:-io.github.mx3353672833-debug}" xcodegen generate --quiet
 
 out=build/release
 rm -rf "$out" && mkdir -p "$out"
