@@ -18,6 +18,8 @@ struct QuickCullView: View {
     @State private var showInfo = true
     @State private var fit = true
     @State private var monitor: Any?
+    @State private var bindings = QuickCullBindingsStore.load()
+    @State private var showKeySettings = false
 
     var body: some View {
         let model = app.cull(for: collection)
@@ -39,7 +41,19 @@ struct QuickCullView: View {
             model.stop()
         }
         .task { await model.loadIfNeeded() }
-        .sheet(isPresented: $showHelp) { CullShortcutsSheet() }
+        .sheet(isPresented: $showHelp) {
+            CullShortcutsSheet(bindings: $bindings, openSettings: {
+                // Let the help sheet finish dismissing before presenting the next one.
+                showHelp = false
+                Task { @MainActor in
+                    try? await Task.sleep(for: .milliseconds(350))
+                    showKeySettings = true
+                }
+            })
+        }
+        .sheet(isPresented: $showKeySettings) {
+            CullKeySettingsSheet(bindings: $bindings)
+        }
     }
 
     // MARK: - Header
@@ -68,8 +82,10 @@ struct QuickCullView: View {
                     Image(systemName: showInfo ? "info.circle.fill" : "info.circle")
                 }
                 .help("显示 / 隐藏照片信息 (I)")
-                Button { showHelp = true } label: { Image(systemName: "keyboard") }
-                    .help("快捷键 (?)")
+                Button { showKeySettings = true } label: { Image(systemName: "keyboard.badge.ellipsis") }
+                    .help("自定义键位")
+                Button { showHelp = true } label: { Image(systemName: "questionmark.circle") }
+                    .help("快捷键说明 (\(bindings.summary(for: .help)))")
             }
             .buttonStyle(.borderless)
             .controlSize(.small)
@@ -213,6 +229,14 @@ struct QuickCullView: View {
 
     private func footer(_ model: QuickCullModel) -> some View {
         VStack(spacing: 6) {
+            if let undo = model.lastUndo {
+                Label(undo.text, systemImage: "arrow.uturn.backward.circle.fill")
+                    .font(.caption).foregroundStyle(.orange)
+                    .transition(.opacity)
+            }
+            if let hint = model.undoHint {
+                Text(hint).font(.caption).foregroundStyle(.secondary)
+            }
             if let note = model.lastCommit {
                 Text(note).font(.caption).foregroundStyle(.green)
             }
@@ -227,7 +251,7 @@ struct QuickCullView: View {
                 Button { model.markCurrentAndAdvance() } label: { Label("删除", systemImage: "trash") }
                     .tint(.red)
                     .help("⌫ 或 D：标记删除并跳到下一张")
-                Button { model.undo() } label: { Label("撤回删除", systemImage: "arrow.uturn.backward") }
+                Button { model.undoLastDeletion() } label: { Label("撤回删除", systemImage: "arrow.uturn.backward") }
                     .disabled(!(model.session?.canUndo ?? false))
                     .help("Z 或 ⌘Z：撤回上一张的删除")
                 Divider().frame(height: 16)
@@ -270,7 +294,13 @@ struct QuickCullView: View {
     }
 
     private var hints: [String] {
-        ["← → 上一张 / 下一张", "⌫ 删除", "Z 撤回", "↩ 发送到最近删除", "Space 下一张", "F 适应/填充", "I 信息", "Esc 返回", "? 全部快捷键"]
+        [
+            "\(bindings.summary(for: .previous)) / \(bindings.summary(for: .next)) 上一张 / 下一张",
+            "\(bindings.summary(for: .markAndAdvance)) 删除",
+            "\(bindings.summary(for: .undo)) 撤回删除",
+            "\(bindings.summary(for: .apply)) 发送到最近删除",
+            "\(bindings.summary(for: .help)) 全部快捷键",
+        ]
     }
 
     // MARK: - Keyboard
@@ -298,13 +328,13 @@ struct QuickCullView: View {
         let input = QuickCullKeyMap.Input(keyCode: event.keyCode,
                                           characters: event.charactersIgnoringModifiers,
                                           hasCommand: event.modifierFlags.contains(.command))
-        guard let command = QuickCullKeyMap.command(for: input) else { return false }
+        guard let command = QuickCullKeyMap.command(for: input, using: bindings) else { return false }
         switch command {
         case .previous: model.previous()
         case .next: model.next()
         case .markAndAdvance: model.markCurrentAndAdvance()
         case .toggleMark: model.toggleCurrent()
-        case .undo: model.undo()
+        case .undo: model.undoLastDeletion()
         case .apply: Task { await model.applyToPhotos() }
         case .toggleFit: fit.toggle()
         case .toggleInfo: showInfo.toggle()
@@ -384,37 +414,35 @@ private struct CullImageView: View {
 
 private struct CullShortcutsSheet: View {
     @Environment(\.dismiss) private var dismiss
-
-    private let rows: [(String, String)] = [
-        ("← / →", "上一张 / 下一张"),
-        ("Space", "下一张"),
-        ("⌫ 或 D", "标记删除，并自动跳到下一张"),
-        ("S", "只切换当前这张的删除标记（不跳转）"),
-        ("Z 或 ⌘Z", "撤回上一张的删除，并跳回那张"),
-        ("↩", "把「待删除」一次性移到照片 App 的「最近删除」"),
-        ("F", "适应窗口 / 填满窗口"),
-        ("I", "显示 / 隐藏照片信息"),
-        ("R", "回到这个相册的第一张"),
-        ("Esc", "返回相册"),
-        ("?", "这个说明"),
-    ]
+    @Binding var bindings: QuickCullBindings
+    var openSettings: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("快清 · 键盘操作").font(.title2.bold())
-            Grid(alignment: .leading, horizontalSpacing: 18, verticalSpacing: 6) {
-                ForEach(rows, id: \.0) { key, action in
-                    GridRow {
-                        Text(key).font(.body.monospaced()).bold()
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(.quaternary, in: .rect(cornerRadius: 4))
-                        Text(action)
+            HStack {
+                Text("快清 · 键盘操作").font(.title2.bold())
+                Spacer()
+                Button("自定义键位…", action: openSettings)
+            }
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(QuickCullCommand.allCases, id: \.self) { command in
+                        HStack(alignment: .firstTextBaseline, spacing: 12) {
+                            Text(bindings.summary(for: command))
+                                .font(.body.monospaced()).bold()
+                                .padding(.horizontal, 6).padding(.vertical, 2)
+                                .background(.quaternary, in: .rect(cornerRadius: 4))
+                                .frame(width: 120, alignment: .leading)
+                            Text(detail(command))
+                            Spacer(minLength: 0)
+                        }
                     }
                 }
+                .padding(.vertical, 2)
             }
-            Text("删除先进入「待删除」，只有按 ↩ 才会真正送进照片 App；照片 App 里还有 30 天的「最近删除」可以恢复。iCloud 里的照片会按需下载后显示，删除同样会同步到 iCloud。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+            .frame(maxHeight: 320)
+            Text("删除先进入「待删除」，只有按「发送到最近删除」才会真正写进照片 App；照片 App 里还有 30 天的「最近删除」可以恢复。iCloud 里的照片会按需下载后显示，删除同样会同步到 iCloud。")
+                .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()
@@ -422,7 +450,122 @@ private struct CullShortcutsSheet: View {
             }
         }
         .padding(24)
-        .frame(width: 560)
+        .frame(width: 620)
         .onExitCommand { dismiss() }
+    }
+
+    private func detail(_ command: QuickCullCommand) -> String {
+        switch command {
+        case .undo:
+            "先撤屏幕这张；否则撤刚删的那张并退回去；更早的只撤标记、画面不动"
+        case .markAndAdvance:
+            "标记后自动前进到下一张"
+        case .toggleMark:
+            "不跳转，适合回过头改主意"
+        default:
+            command.title
+        }
+    }
+}
+
+/// The settings screen: every action with the key that triggers it, rebindable
+/// by pressing the key you want.
+private struct CullKeySettingsSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @Binding var bindings: QuickCullBindings
+    @State private var capturing: QuickCullCommand?
+    @State private var monitor: Any?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("自定义键位").font(.title2.bold())
+                Spacer()
+                Button("全部恢复默认") {
+                    bindings.resetAll()
+                    save()
+                }
+            }
+            Text("点一下右边的键，然后按下你想换成的键；Esc 取消这次修改。同一个键只属于一个动作，绑到新动作时会从别处移走；原来的键保留成别名（右边灰字），仍然有效。")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ScrollView {
+                VStack(spacing: 2) {
+                    ForEach(QuickCullCommand.allCases, id: \.self) { command in
+                        row(command)
+                        Divider()
+                    }
+                }
+            }
+            if !bindings.ambiguities.isEmpty {
+                Text("重复绑定：" + bindings.ambiguities
+                    .map { "\($0.key.label) → \($0.commands.map(\.title).joined(separator: "、"))" }
+                    .joined(separator: "；"))
+                    .font(.caption).foregroundStyle(.red)
+            }
+            HStack {
+                Spacer()
+                Button("完成") { dismiss() }.keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 640, height: 560)
+        .onAppear(perform: install)
+        .onDisappear(perform: remove)
+        .onExitCommand { if capturing != nil { capturing = nil } else { dismiss() } }
+    }
+
+    private func row(_ command: QuickCullCommand) -> some View {
+        HStack(spacing: 10) {
+            Text(command.title).frame(width: 200, alignment: .leading)
+            Button {
+                capturing = capturing == command ? nil : command
+            } label: {
+                Text(capturing == command ? "按下新键…" : (bindings.primary(for: command)?.label ?? "未绑定"))
+                    .frame(minWidth: 74)
+                    .monospaced()
+            }
+            .buttonStyle(.bordered)
+            .tint(capturing == command ? .accentColor : nil)
+
+            Text(bindings.keys(for: command).dropFirst().map(\.label).joined(separator: " "))
+                .font(.caption2)
+                .foregroundStyle(.tertiary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button("还原") {
+                bindings.reset(command)
+                save()
+            }
+            .buttonStyle(.borderless)
+            .font(.caption)
+            .disabled(bindings.keys(for: command) == QuickCullBindings.default.keys(for: command))
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func save() { QuickCullBindingsStore.save(bindings) }
+
+    private func install() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+            MainActor.assumeIsolated {
+                guard let command = capturing else { return event }
+                if event.keyCode == QuickCullKeyMap.KeyCode.escape {
+                    capturing = nil
+                    return nil
+                }
+                if event.modifierFlags.contains(.command) { return nil }
+                let key = QuickCullKey(keyCode: event.keyCode, characters: event.charactersIgnoringModifiers)
+                bindings.bind(key, to: command)
+                save()
+                capturing = nil
+                return nil
+            }
+        }
+    }
+
+    private func remove() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
     }
 }

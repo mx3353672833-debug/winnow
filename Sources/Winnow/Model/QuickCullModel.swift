@@ -115,8 +115,64 @@ final class QuickCullModel {
     /// Space: toggle without moving.
     func toggleCurrent() { edit { $0.toggleCurrent() } }
 
-    /// Z / ⌘Z: undo the last mark and jump back to that photo.
-    func undo() { edit { $0.undo() } }
+    /// What the last "undo the delete" did, for the banner under the photo.
+    struct UndoNotice: Equatable {
+        let text: String
+        /// False when the photo is elsewhere in the album and the cursor stayed.
+        let moved: Bool
+    }
+    private(set) var lastUndo: UndoNotice?
+    /// Shown when there is nothing to take back.
+    private(set) var undoHint: String?
+    @ObservationIgnored private var undoToken = UUID()
+
+    /// Z / ⌘Z. The target is predictable: the photo on screen if it is marked,
+    /// otherwise the one you just deleted, otherwise the newest still-pending
+    /// delete — and in that last case the cursor stays where it is.
+    func undoLastDeletion() {
+        guard var session else { return }
+        undoHint = nil
+        guard let outcome = session.undoDeletion() else {
+            lastUndo = nil
+            undoHint = "没有可撤回的删除"
+            scheduleUndoHintClear()
+            return
+        }
+        self.session = session
+        syncBin()
+        persistCursor()
+        refreshWindow()
+        let position = outcome.index + 1
+        switch outcome.kind {
+        case .currentPhoto:
+            lastUndo = UndoNotice(text: "已撤回当前这张的删除", moved: false)
+        case .previousPhoto:
+            lastUndo = UndoNotice(text: "已撤回第 \(position) 张的删除", moved: true)
+        case .earlierPhoto:
+            lastUndo = UndoNotice(text: "已撤回第 \(position) 张的删除（按 ← 可回去看）", moved: false)
+        }
+        scheduleUndoNoticeClear()
+    }
+
+    private func scheduleUndoNoticeClear() {
+        let token = UUID()
+        undoToken = token
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            guard token == self.undoToken else { return }
+            self.lastUndo = nil
+        }
+    }
+
+    private func scheduleUndoHintClear() {
+        let token = UUID()
+        undoToken = token
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            guard token == self.undoToken else { return }
+            self.undoHint = nil
+        }
+    }
 
     private func edit(_ change: (inout QuickCullSession) -> Void) {
         guard var session else { return }
@@ -127,6 +183,8 @@ final class QuickCullModel {
         refreshWindow()
         lastCommit = nil
         applyError = nil
+        lastUndo = nil
+        undoHint = nil
     }
 
     // MARK: - Bin (the shared pending-deletion state)

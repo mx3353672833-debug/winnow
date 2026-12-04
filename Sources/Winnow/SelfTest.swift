@@ -42,7 +42,19 @@ enum SelfTest {
         let progressURL = args.out.appendingPathComponent("progress.txt")
         func progress(_ s: String) { try? "\(Date().formatted(.iso8601)) \(s)\n".write(to: progressURL, atomically: true, encoding: .utf8) }
         progress("requesting access")
-        await model.start()
+        // Never hang on the Photos permission sheet: a headless run has nobody to
+        // click Allow, so give up after a few seconds and say what to do.
+        let starting = Task { await model.start() }
+        for _ in 0..<15 {
+            if model.library.isAuthorized { break }
+            try? await Task.sleep(for: .seconds(1))
+        }
+        guard model.library.isAuthorized else {
+            log("FAIL: no Photos access yet (authorization=\(model.library.authorization.rawValue)). Open the app once, click Allow, then run this again.")
+            starting.cancel()
+            return
+        }
+        await starting.value
         progress("library loaded")
         log("authorization: \(model.library.authorization.rawValue) (3 = authorized, 4 = limited)")
         guard model.library.isAuthorized else { log("FAIL: no Photos access"); return }
@@ -270,15 +282,49 @@ enum SelfTest {
             log("FAIL preview: PhotoKit returned no image for the first photo")
         }
 
-        var session = QuickCullSession(ids: descending.map(\.info.id))
+        let order = descending.map(\.info.id)
+        var session = QuickCullSession(ids: order)
         session.markCurrent()
         session.markCurrent()
         let markedTwo = session.marked.count
-        let cursorAfterMarks = session.cursor
         _ = session.undo()
-        let ok = markedTwo == 2 && session.marked.count == 1 && session.cursor == cursorAfterMarks - 1
+        let ok = markedTwo == 2 && session.marked.count == 1
         log(ok ? "PASS session: mark → advance → undo"
-               : "FAIL session: marks=\(markedTwo) afterUndo=\(session.marked.count) cursor=\(session.cursor)")
+               : "FAIL session: marks=\(markedTwo) afterUndo=\(session.marked.count)")
+
+        // "Undo the delete" must always have a predictable target.
+        var r = QuickCullSession(ids: order)
+        r.markCurrent()                                  // delete the photo, cursor moves on
+        let rule2 = r.undoDeletion()
+        log(rule2?.kind == .previousPhoto && r.currentID == order.first && r.marked.isEmpty
+            ? "PASS undo: takes back the delete you just made and steps onto it"
+            : "FAIL undo rule2: \(String(describing: rule2)) cursor=\(String(describing: r.currentID))")
+
+        var onScreen = QuickCullSession(ids: order, marked: Set(order.prefix(1)))
+        let rule1 = onScreen.undoDeletion()
+        log(rule1?.kind == .currentPhoto && onScreen.currentID == order.first
+            ? "PASS undo: applies to the photo on screen when it is marked"
+            : "FAIL undo rule1: \(String(describing: rule1))")
+
+        if order.count >= 5 {
+            var far = QuickCullSession(ids: order)
+            far.markCurrent()                            // mark the first photo
+            far.goTo(index: 4)                           // then browse far away
+            let rule3 = far.undoDeletion()
+            log(rule3?.kind == .earlierPhoto && far.currentID == order[4]
+                ? "PASS undo: an older mark is taken back without moving the cursor"
+                : "FAIL undo rule3: \(String(describing: rule3)) cursor=\(String(describing: far.currentID))")
+        }
+
+        // Custom bindings: rebinding moves the primary, keeps the old key too.
+        var bindings = QuickCullBindings.default
+        bindings.bind(.character("b"), to: .undo)
+        let newKey = QuickCullKeyMap.command(for: .init(keyCode: 0, characters: "b"), using: bindings)
+        let oldKey = QuickCullKeyMap.command(for: .init(keyCode: 0, characters: "z"), using: bindings)
+        let stolen = QuickCullKeyMap.command(for: .init(keyCode: 0, characters: "d"), using: bindings)
+        log(newKey == .undo && oldKey == .undo && stolen == .markAndAdvance
+            ? "PASS bindings: b→undo, z kept as alias, d still deletes, no ambiguity (\(bindings.ambiguities.count) conflicts)"
+            : "FAIL bindings: b=\(String(describing: newKey)) z=\(String(describing: oldKey)) d=\(String(describing: stolen))")
         log("cursor key: cull_cursor:\(String(target.id.prefix(10)))…")
         log("DONE (nothing was deleted)")
     }

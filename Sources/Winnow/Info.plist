@@ -23,7 +23,7 @@
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.photography</string>
 	<key>NSHumanReadableCopyright</key>
-	<string>© 2026 Ali Muqeem. MIT licence. 快清视图由 DSH 添加。</string>
+	<string>© 2026 Maler X. MIT licence. Based on winnow © 2026 Ali Muqeem.</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>照片快清读取本机照片图库，用于逐张审阅和清理照片（包括 iCloud 中的照片）。照片不会离开这台 Mac。</string>
 </dict>

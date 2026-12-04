@@ -43,6 +43,9 @@ public struct QuickCullSession: Sendable, Equatable {
     public var position: Int { ids.isEmpty ? 0 : min(cursor, ids.count - 1) + 1 }
     public var currentID: AssetID? { ids.indices.contains(cursor) ? ids[cursor] : nil }
     public var currentIndex: Int? { ids.indices.contains(cursor) ? cursor : nil }
+    /// The photo the cursor just left — i.e. the one a ⌫ press deleted.
+    public var previousID: AssetID? { ids.indices.contains(cursor - 1) ? ids[cursor - 1] : nil }
+    public func position(of id: AssetID) -> Int? { index[id] }
     /// True once the cursor has moved past the last asset.
     public var isFinished: Bool { !ids.isEmpty && cursor >= ids.count }
     public var markedCount: Int { marked.count }
@@ -112,21 +115,65 @@ public struct QuickCullSession: Sendable, Equatable {
         }
     }
 
-    /// Reverses the last mark or unmark and returns the asset it touched, so the
-    /// caller can move the user back to it (undoing a delete should show the photo).
+    /// Reverses the last mark or unmark. The cursor does not move: undoing must
+    /// not yank the user away from the photo they are looking at.
     @discardableResult
     public mutating func undo() -> AssetID? {
         guard let change = history.popLast() else { return nil }
         switch change {
         case let .marked(id):
             marked.remove(id)
-            goTo(id: id)
             return id
         case let .unmarked(id):
             marked.insert(id)
-            goTo(id: id)
             return id
         }
+    }
+
+    /// What `undoDeletion()` just took back.
+    public struct UndoOutcome: Sendable, Equatable {
+        public enum Kind: String, Sendable {
+            /// The photo on screen was marked — undo applies to it.
+            case currentPhoto
+            /// The photo just before the cursor was marked — the ⌫ the user just pressed.
+            case previousPhoto
+            /// Something marked earlier in this session; the cursor stays put.
+            case earlierPhoto
+        }
+
+        public let id: AssetID
+        public let index: Int
+        public let kind: Kind
+        /// True when the cursor moved (only for `previousPhoto`).
+        public let moved: Bool
+    }
+
+    /// "Undo the delete" with a predictable target, in this order:
+    ///
+    /// 1. the photo on screen, when it is marked (red) — always what you see;
+    /// 2. the photo just before the cursor — the ⌫ you pressed a keystroke ago,
+    ///    with the cursor stepping back onto it so you can see it come back;
+    /// 3. the most recent still-effective mark from earlier in the session,
+    ///    without moving — long sessions must not teleport you somewhere random.
+    @discardableResult
+    public mutating func undoDeletion() -> UndoOutcome? {
+        if let current = currentID, marked.contains(current) {
+            setMarked(current, false)
+            return UndoOutcome(id: current, index: cursor, kind: .currentPhoto, moved: false)
+        }
+        if let previous = previousID, marked.contains(previous), let position = index[previous] {
+            setMarked(previous, false)
+            cursor = position
+            return UndoOutcome(id: previous, index: position, kind: .previousPhoto, moved: true)
+        }
+        // Walk back to the newest mark that is still in effect.
+        guard let hit = history.lastIndex(where: { change in
+            if case let .marked(id) = change { return marked.contains(id) }
+            return false
+        }), case let .marked(id) = history[hit], let position = index[id] else { return nil }
+        history.remove(at: hit)
+        marked.remove(id)
+        return UndoOutcome(id: id, index: position, kind: .earlierPhoto, moved: false)
     }
 
     /// After a successful commit: those assets now live in Photos › Recently
@@ -139,7 +186,13 @@ public struct QuickCullSession: Sendable, Equatable {
         ids.removeAll { removed.contains($0) }
         index = Dictionary(ids.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
         marked.subtract(removed)
-        history.removeAll()
+        // Only the steps that touch committed photos become invalid; other
+        // pending marks in this session stay undoable.
+        history.removeAll { change in
+            switch change {
+            case let .marked(id), let .unmarked(id): return removed.contains(id)
+            }
+        }
         if let anchor, let position = index[anchor] {
             cursor = position
         } else {

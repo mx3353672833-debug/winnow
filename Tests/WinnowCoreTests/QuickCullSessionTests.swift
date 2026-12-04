@@ -22,7 +22,7 @@ final class QuickCullSessionTests: XCTestCase {
         XCTAssertTrue(s.canUndo)
 
         XCTAssertEqual(s.undo(), a, "undo reports the photo it took back")
-        XCTAssertEqual(s.currentID, a, "undo jumps back to that photo")
+        XCTAssertEqual(s.currentID, b, "undo must not yank the cursor away from what you are looking at")
         XCTAssertTrue(s.marked.isEmpty)
         XCTAssertFalse(s.canUndo)
     }
@@ -58,6 +58,61 @@ final class QuickCullSessionTests: XCTestCase {
         XCTAssertTrue(s.marked.isEmpty)
         XCTAssertEqual(s.undo(), c)
         XCTAssertEqual(s.marked, [c])
+        XCTAssertEqual(s.currentID, c, "the cursor stays on the same photo")
+    }
+
+    // MARK: - "Undo the delete" targets the photo you can see
+
+    /// Rule 1: the photo on screen is marked — undo applies to it, no jump.
+    func testUndoDeletionPrefersThePhotoOnScreen() {
+        var s = QuickCullSession(ids: ids, marked: [b])
+        s.goTo(id: b)
+        let outcome = s.undoDeletion()
+        XCTAssertEqual(outcome?.id, b)
+        XCTAssertEqual(outcome?.kind, .currentPhoto)
+        XCTAssertEqual(outcome?.moved, false)
+        XCTAssertTrue(s.marked.isEmpty)
+        XCTAssertEqual(s.currentID, b)
+    }
+
+    /// Rule 2: you just pressed ⌫ — undo takes that photo back and steps onto it.
+    func testUndoDeletionTakesBackTheDeleteYouJustMade() {
+        var s = QuickCullSession(ids: ids)
+        s.markCurrent()                    // marks a, now on b
+        let outcome = s.undoDeletion()
+        XCTAssertEqual(outcome?.id, a)
+        XCTAssertEqual(outcome?.kind, .previousPhoto)
+        XCTAssertEqual(outcome?.moved, true)
+        XCTAssertTrue(s.marked.isEmpty)
+        XCTAssertEqual(s.currentID, a, "steps back so you see the photo return")
+    }
+
+    /// Rule 3: older marks are taken back without teleporting the user.
+    func testUndoDeletionOfAnOlderMarkLeavesTheCursorAlone() {
+        var s = QuickCullSession(ids: [a, b, c, d])
+        s.markCurrent()                    // a
+        s.goTo(index: 3)                   // d, several keystrokes later
+        let outcome = s.undoDeletion()
+        XCTAssertEqual(outcome?.id, a)
+        XCTAssertEqual(outcome?.kind, .earlierPhoto)
+        XCTAssertEqual(outcome?.moved, false)
+        XCTAssertEqual(s.currentID, d, "no jumping back to the start of the album")
+        XCTAssertTrue(s.marked.isEmpty)
+    }
+
+    func testUndoDeletionSkipsMarksThatAreNoLongerPending() {
+        var s = QuickCullSession(ids: ids)
+        s.markCurrent()                    // a
+        s.markCurrent()                    // b
+        s.drop([b])                        // b committed to Photos
+        let outcome = s.undoDeletion()
+        XCTAssertEqual(outcome?.id, a, "only marks still pending can be taken back")
+    }
+
+    func testUndoDeletionWithNothingPendingDoesNothing() {
+        var s = QuickCullSession(ids: ids)
+        XCTAssertNil(s.undoDeletion())
+        XCTAssertEqual(s.currentID, a)
     }
 
     func testToggleDoesNotMoveTheCursor() {

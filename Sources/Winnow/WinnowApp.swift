@@ -17,7 +17,7 @@ struct WinnowApp: App {
             CommandGroup(replacing: .undoRedo) {
                 Button("Undo") {
                     if let cull = delegate.model.activeCull {
-                        cull.undo()
+                        cull.undoLastDeletion()
                     } else {
                         delegate.model.activeReview?.edit { $0.undo() }
                     }
