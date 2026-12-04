@@ -161,6 +161,30 @@ actor AnalysisCache {
         }
     }
 
+    // MARK: - Cull position
+
+    /// Where the cull cursor was last left in a collection, so reopening an album
+    /// resumes on the same photo.
+    func cullCursor(for collectionID: String) -> AssetID? {
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, "SELECT value FROM meta WHERE key = ?", -1, &stmt, nil) == SQLITE_OK else { return nil }
+        bindText(stmt, 1, "cull_cursor:\(collectionID)")
+        guard sqlite3_step(stmt) == SQLITE_ROW, let text = sqlite3_column_text(stmt, 0) else { return nil }
+        return AssetID(String(cString: text))
+    }
+
+    func setCullCursor(_ id: AssetID?, for collectionID: String) {
+        let key = "cull_cursor:\(collectionID)"
+        let sql = id == nil ? "DELETE FROM meta WHERE key = ?" : "INSERT OR REPLACE INTO meta VALUES (?, ?)"
+        var stmt: OpaquePointer?
+        defer { sqlite3_finalize(stmt) }
+        guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
+        bindText(stmt, 1, key)
+        if let id { bindText(stmt, 2, id.rawValue) }
+        sqlite3_step(stmt)
+    }
+
     // MARK: - SQLite helpers
 
     private static func exec(_ db: OpaquePointer?, _ sql: String) {

@@ -15,10 +15,29 @@ struct WinnowApp: App {
         }
         .commands {
             CommandGroup(replacing: .undoRedo) {
-                Button("Undo") { delegate.model.activeReview?.edit { $0.undo() } }
-                    .keyboardShortcut("z")
+                Button("Undo") {
+                    if let cull = delegate.model.activeCull {
+                        cull.undo()
+                    } else {
+                        delegate.model.activeReview?.edit { $0.undo() }
+                    }
+                }
+                .keyboardShortcut("z")
                 Button("Redo") { delegate.model.activeReview?.edit { $0.redo() } }
                     .keyboardShortcut("z", modifiers: [.command, .shift])
+            }
+            CommandMenu("快清") {
+                Button("快清当前相册") {
+                    if case let .collection(id)? = delegate.model.selection {
+                        delegate.model.selection = .quickCull(id)
+                    }
+                }
+                .keyboardShortcut("c", modifiers: [.command, .shift])
+                Button("把待删除移到「最近删除」") {
+                    Task { @MainActor in try? await delegate.model.commitBin() }
+                }
+                .keyboardShortcut(.return, modifiers: [.command])
+                .disabled(delegate.model.bin.isEmpty)
             }
         }
     }
@@ -45,6 +64,13 @@ struct RootView: View {
                 } else {
                     placeholder
                 }
+            case .quickCull(let id):
+                if let collection = app.collection(withID: id) {
+                    QuickCullView(collection: collection) { app.selection = .collection(id) }
+                        .id("cull-\(id)")
+                } else {
+                    placeholder
+                }
             case nil:
                 placeholder
             }
@@ -53,7 +79,7 @@ struct RootView: View {
 
     private var placeholder: some View {
         VStack(spacing: 8) {
-            Text("Winnow").font(.largeTitle.bold())
+            Text("照片快清").font(.largeTitle.bold())
             Text(app.library.statusLine).foregroundStyle(.secondary)
         }
     }

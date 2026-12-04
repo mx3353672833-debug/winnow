@@ -17,6 +17,9 @@ final class PhotoLibraryService: NSObject {
     private(set) var changeCounter = 0
 
     @ObservationIgnored private let imageManager = PHCachingImageManager()
+    /// Assets currently warmed in the image cache (the cull view's sliding window).
+    @ObservationIgnored private var cachedWindow: Set<AssetID> = []
+    @ObservationIgnored private var cachedTarget: CGSize = .zero
     @ObservationIgnored private var observing = false
     @ObservationIgnored private var reloadTask: Task<Void, Never>?
 
@@ -100,10 +103,10 @@ final class PhotoLibraryService: NSObject {
         return out
     }
 
-    nonisolated private static func imagesOnly() -> PHFetchOptions {
+    nonisolated private static func imagesOnly(descending: Bool = false) -> PHFetchOptions {
         let options = PHFetchOptions()
         options.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
-        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: true)]
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: !descending)]
         return options
     }
 
@@ -111,11 +114,18 @@ final class PhotoLibraryService: NSObject {
 
     /// Photos (images only) in a collection, oldest first, plus their modification dates.
     nonisolated static func fetchPhotos(in collectionID: String) -> [(asset: PHAsset, info: AssetInfo, modified: Date)] {
+        fetchPhotos(in: collectionID, descending: false)
+    }
+
+    /// Photos (images only) in a collection. `descending` gives newest first,
+    /// which is the useful order when cleaning a camera roll.
+    nonisolated static func fetchPhotos(in collectionID: String, descending: Bool)
+        -> [(asset: PHAsset, info: AssetInfo, modified: Date)] {
         let result: PHFetchResult<PHAsset>
         if collectionID == allPhotosID {
-            result = PHAsset.fetchAssets(with: imagesOnly())
+            result = PHAsset.fetchAssets(with: imagesOnly(descending: descending))
         } else if let collection = PHAssetCollection.fetchAssetCollections(withLocalIdentifiers: [collectionID], options: nil).firstObject {
-            result = PHAsset.fetchAssets(in: collection, options: imagesOnly())
+            result = PHAsset.fetchAssets(in: collection, options: imagesOnly(descending: descending))
         } else {
             return []
         }
@@ -169,6 +179,63 @@ final class PhotoLibraryService: NSObject {
     }
 
     func cancel(_ request: PHImageRequestID) { imageManager.cancelImageRequest(request) }
+
+    /// Full-size preview for the cull view: a fast degraded image first, then the
+    /// final one, downloading from iCloud when the original isn't on this Mac.
+    /// `progress` is only called during an iCloud download (0...1).
+    @discardableResult
+    func requestPreview(_ id: AssetID, maxSide: CGFloat, progress: @escaping (Double) -> Void,
+                        handler: @escaping (NSImage) -> Void) -> PHImageRequestID? {
+        guard let asset = Self.assets([id]).first else { return nil }
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .opportunistic
+        options.resizeMode = .fast
+        options.isNetworkAccessAllowed = true
+        options.progressHandler = { value, _, _, _ in
+            DispatchQueue.main.async { progress(value) }
+        }
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        let target = CGSize(width: maxSide * scale, height: maxSide * scale)
+        return imageManager.requestImage(for: asset, targetSize: target, contentMode: .aspectFit, options: options) { image, _ in
+            if let image { handler(image) }
+        }
+    }
+
+    /// Warms PhotoKit's cache for a window around the cursor so ←/→ lands on an
+    /// already-decoded image. Replaces the previous window; call with the ids
+    /// around the current one (a few ahead and a few behind).
+    func prefetch(_ ids: [AssetID], side: CGFloat) {
+        let wanted = Set(ids)
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        let target = CGSize(width: side * scale, height: side * scale)
+        guard wanted != cachedWindow || target != cachedTarget else { return }
+        stopPrefetch()
+        guard !ids.isEmpty else { return }
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .opportunistic
+        options.resizeMode = .fast
+        options.isNetworkAccessAllowed = true
+        cachedWindow = wanted
+        cachedTarget = target
+        imageManager.startCachingImages(for: Self.assets(ids), targetSize: target, contentMode: .aspectFit, options: options)
+    }
+
+    func stopPrefetch() {
+        guard !cachedWindow.isEmpty else { return }
+        imageManager.stopCachingImages(for: Self.assets(Array(cachedWindow)), targetSize: cachedTarget,
+                                       contentMode: .aspectFit, options: nil)
+        cachedWindow = []
+        cachedTarget = .zero
+    }
+
+    /// False when the original exists only in iCloud (PhotoKit downloads it on
+    /// demand — that's why the cull view can show and delete cloud-only photos).
+    nonisolated static func isLocallyAvailable(_ id: AssetID) -> Bool {
+        guard let asset = assets([id]).first else { return false }
+        let resources = PHAssetResource.assetResources(for: asset)
+        let primary = resources.first { $0.type == .photo || $0.type == .fullSizePhoto } ?? resources.first
+        return (primary?.value(forKey: "locallyAvailable") as? NSNumber)?.boolValue ?? true
+    }
 
     /// A CGImage for analysis (see `AnalysisService.imageSide`).
     /// With `network: false` this returns nil for iCloud-only photos instead of

@@ -5,6 +5,8 @@ import WinnowCore
 
 enum SidebarItem: Hashable {
     case collection(String)
+    /// Sequential keyboard clean-up of one album (QuickCullView).
+    case quickCull(String)
     case toDelete
     case videos
     case duplicates
@@ -31,10 +33,13 @@ final class AppModel {
     private(set) var removed: Set<AssetID> = []
     /// Registry only (created lazily from view bodies), so not observed.
     @ObservationIgnored private var scans: [String: ScanModel] = [:]
+    @ObservationIgnored private var culls: [String: QuickCullModel] = [:]
     /// Compress Videos tool (Phase 6).
     @ObservationIgnored lazy var videos = VideoModel(app: self)
     /// The scan whose review is on screen; receives ⌘Z / ⇧⌘Z from the menu.
     var activeReview: ScanModel?
+    /// The quick-cull session on screen; receives ⌘Z from the menu.
+    var activeCull: QuickCullModel?
 
     /// Original file sizes, filled lazily (PHAssetResource lookups are slow-ish).
     private(set) var fileSizes: [AssetID: Int64] = [:]
@@ -70,6 +75,18 @@ final class AppModel {
         scans[collection.id] = model
         return model
     }
+
+    /// One quick-cull session per album, kept alive while the app runs so
+    /// switching away and back keeps the cursor and the marks.
+    func cull(for collection: LibraryCollection) -> QuickCullModel {
+        if let existing = culls[collection.id] { return existing }
+        let model = QuickCullModel(collectionID: collection.id, title: collection.title, app: self)
+        culls[collection.id] = model
+        return model
+    }
+
+    /// Opens an album's quick-cull view from anywhere (sidebar, menus, buttons).
+    func openCull(_ id: String) { selection = .quickCull(id) }
 
     func collection(withID id: String) -> LibraryCollection? {
         if id == Self.duplicatesID { return duplicatesCollection }
@@ -129,8 +146,9 @@ final class AppModel {
         bin.restore(Set(ids))
         removed.formUnion(ids)
         persistBin()
-        // Deleted photos must not reappear in open scans' groups.
+        // Deleted photos must not reappear in open scans' groups or cull sessions.
         for scan in scans.values where scan.phase == .ready { scan.regroup() }
+        for cull in culls.values { cull.dropCommitted(Set(ids)) }
     }
 
     /// Writes are chained so the last state always lands last.

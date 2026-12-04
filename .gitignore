@@ -8,3 +8,7 @@ build/
 
 # Per-builder signing settings
 local.env
+
+# Self-test output contains this Mac's photo library details
+selftest-report.txt
+cullreport/

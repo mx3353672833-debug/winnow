@@ -55,6 +55,26 @@ struct CollectionView: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 .keyboardShortcut(.defaultAction)
+                HStack(spacing: 12) {
+                    Button {
+                        app.openCull(scan.isDuplicates ? PhotoLibraryService.allPhotosID : collection.id)
+                    } label: {
+                        Label("逐张快清（键盘）", systemImage: "bolt.fill")
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.large)
+                    if !app.bin.isEmpty {
+                        Button("\(app.bin.count) 张待删除") { app.selection = .toDelete }
+                            .buttonStyle(.borderless)
+                            .controlSize(.small)
+                            .foregroundStyle(.red)
+                    }
+                }
+                Text(scan.isDuplicates ? "No scan needed to clean up: flip through and press ⌫."
+                                       : "不用扫描：一张一张翻，⌫ 删除、Z 撤回、↩ 送进「最近删除」。iCloud 里的照片会自动下载。")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .multilineTextAlignment(.center)
+                    .frame(maxWidth: 420)
                 Text("First scans of large libraries take a while; rescans are seconds.")
                     .font(.caption).foregroundStyle(.secondary)
                 if case let .failed(message) = scan.phase {
@@ -156,6 +176,12 @@ private struct GroupsOverview: View {
                     .foregroundStyle(.secondary)
                 Spacer()
                 Button("Rescan") { scan.start() }
+                Button {
+                    app.openCull(scan.isDuplicates ? PhotoLibraryService.allPhotosID : scan.collectionID)
+                } label: {
+                    Label("快清", systemImage: "bolt.fill")
+                }
+                .help("逐张过一遍这个相册，不需要相似组")
                 Button {
                     open(scan.session.currentIndex)
                 } label: {

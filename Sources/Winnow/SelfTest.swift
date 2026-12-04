@@ -64,6 +64,10 @@ enum SelfTest {
             await profileICloud(log: log)
             return
         }
+        if ProcessInfo.processInfo.arguments.contains("--culltest") {
+            await cullTest(model, log: log)
+            return
+        }
         if ProcessInfo.processInfo.arguments.contains("--profile") {
             await profile(log: log)
             return
@@ -217,6 +221,68 @@ enum SelfTest {
     }
 
     /// Random sample: how many photos are local, and what an iCloud fetch costs per delivery mode.
+    /// Read-only check of the quick-cull path against the real library: album tree,
+    /// newest-first order, iCloud-only detection, preview download, and the
+    /// cursor/mark/undo state machine. It never deletes and never touches the bin.
+    private static func cullTest(_ model: AppModel, log: (String) -> Void) async {
+        let library = model.library
+        guard library.isAuthorized else {
+            log("FAIL: no Photos access — open the app, allow Photos, then run again")
+            return
+        }
+        log("PASS access: \(library.photoCount) photos, \(library.videoCount) videos")
+
+        func flatten(_ list: [LibraryCollection], _ depth: Int) -> [(LibraryCollection, Int)] {
+            list.flatMap { [( $0, depth )] + flatten($0.children, depth + 1) }
+        }
+        let albums = flatten(library.collections, 0).map(\.0).filter { $0.kind != .folder }
+        log("albums offered: \(albums.count)")
+        for c in albums.prefix(12) { log("  \(c.kind.rawValue) '\(c.title)' \(c.count)") }
+        guard let target = albums.first(where: { $0.kind == .album && $0.count > 0 })
+                ?? albums.first(where: { $0.count > 0 }) else {
+            log("FAIL: no album with photos to test")
+            return
+        }
+
+        let descending = await Task.detached { PhotoLibraryService.fetchPhotos(in: target.id, descending: true) }.value
+        let ascending = await Task.detached { PhotoLibraryService.fetchPhotos(in: target.id, descending: false) }.value
+        log("'\(target.title)': \(descending.count) photos (sidebar says \(target.count))")
+        guard descending.count == ascending.count, !descending.isEmpty else {
+            log("FAIL: could not read the album")
+            return
+        }
+        let newest = descending[0].info.creationDate
+        let oldest = descending[descending.count - 1].info.creationDate
+        log(newest >= oldest
+            ? "PASS order: newest \(newest.formatted(date: .abbreviated, time: .shortened)) → oldest \(oldest.formatted(date: .abbreviated, time: .shortened))"
+            : "FAIL order: descending fetch is not newest-first")
+
+        let ids = Array(descending.prefix(200).map(\.info.id))
+        let availability = await Task.detached { ids.map { ($0, PhotoLibraryService.isLocallyAvailable($0)) } }.value
+        let cloudOnly = availability.filter { !$0.1 }.count
+        log("PASS iCloud: \(cloudOnly) of \(availability.count) newest photos are iCloud-only (previewed and deleted on demand)")
+
+        let began = Date()
+        let image = await PhotoLibraryService.analysisImage(for: descending[0].asset, side: 1024, network: true)
+        if let image {
+            log("PASS preview: \(image.width)×\(image.height) in \(String(format: "%.0f", Date().timeIntervalSince(began) * 1000)) ms")
+        } else {
+            log("FAIL preview: PhotoKit returned no image for the first photo")
+        }
+
+        var session = QuickCullSession(ids: descending.map(\.info.id))
+        session.markCurrent()
+        session.markCurrent()
+        let markedTwo = session.marked.count
+        let cursorAfterMarks = session.cursor
+        _ = session.undo()
+        let ok = markedTwo == 2 && session.marked.count == 1 && session.cursor == cursorAfterMarks - 1
+        log(ok ? "PASS session: mark → advance → undo"
+               : "FAIL session: marks=\(markedTwo) afterUndo=\(session.marked.count) cursor=\(session.cursor)")
+        log("cursor key: cull_cursor:\(String(target.id.prefix(10)))…")
+        log("DONE (nothing was deleted)")
+    }
+
     private static func profileICloud(log: (String) -> Void) async {
         let all = PHAsset.fetchAssets(with: .image, options: nil)
         var sample: [PHAsset] = []

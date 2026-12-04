@@ -59,7 +59,13 @@ struct SidebarView: View {
         if collection.kind == .folder {
             label.selectionDisabled()
         } else {
-            label.tag(SidebarItem.collection(collection.id))
+            label
+                .tag(SidebarItem.collection(collection.id))
+                .contextMenu {
+                    Button("逐张快清（键盘）") { app.openCull(collection.id) }
+                    Button("找相似 / 重复照片") { app.selection = .collection(collection.id) }
+                        .disabled(collection.kind == .allPhotos)
+                }
         }
     }
 

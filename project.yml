@@ -35,12 +35,13 @@ targets:
     info:
       path: Sources/Winnow/Info.plist
       properties:
-        CFBundleDisplayName: Winnow
+        CFBundleDisplayName: 照片快清
+        CFBundleName: 照片快清
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
-        NSHumanReadableCopyright: "© 2026 Ali Muqeem. MIT licence."
+        NSHumanReadableCopyright: "© 2026 Maler X. MIT licence. Based on winnow © 2026 Ali Muqeem."
         LSApplicationCategoryType: public.app-category.photography
-        NSPhotoLibraryUsageDescription: Winnow scans your Photos library on this Mac to find similar shots and oversized videos. Nothing leaves your device.
+        NSPhotoLibraryUsageDescription: 照片快清读取本机照片图库，用于逐张审阅和清理照片（包括 iCloud 中的照片）。照片不会离开这台 Mac。
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: ${WINNOW_BUNDLE_PREFIX}.Winnow
