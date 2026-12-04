@@ -1,5 +1,12 @@
 # Winnow
 
+> **本仓库是 fork。 / This is a fork of [winnow](https://github.com/alimuqeem/winnow).**
+>
+> 在 [winnow](https://github.com/alimuqeem/winnow)（MIT，© 2026 Ali Muqeem）之上增加了「**快清**」：不看相似组，**逐张过完一整个相册** —— `⌫` 标记、`Z` 撤回、`↩` 一次性送进照片 App 的「最近删除」，**只存在 iCloud 里的照片同样能读、能删**。键位与改动清单见 **[README-CULL.md](README-CULL.md)**，署名、上游与借用见 **[NOTICE.md](NOTICE.md)**。上游的查重 / 相似组 / 视频压缩功能未改动。
+>
+> Added on top of upstream: a sequential, keyboard-only cull pass for one album — `⌫` marks, `Z` undoes, `↩` commits to *Recently Deleted*; iCloud-only photos included. Details in [README-CULL.md](README-CULL.md).
+
+
 **Tidy up your Apple Photos library on your Mac and keep the shots you love.** Winnow finds similar shots and exact duplicates, recommends the best photo
 in each group, lets you review everything quickly from the keyboard, and shrinks
 oversized videos. It works directly on your Photos library, and nothing leaves your Mac.

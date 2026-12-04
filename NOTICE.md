@@ -27,11 +27,12 @@ Files added:
 - `Tests/WinnowCoreTests/QuickCullSessionTests.swift`
 - `Tests/WinnowCoreTests/QuickCullKeyMapTests.swift`
 
-Files changed (all additive; no upstream file was deleted or rewritten):
+Files changed (no upstream file was deleted; upstream logic is untouched):
 
 `PhotoLibraryService.swift`, `AnalysisCache.swift`, `AppModel.swift`,
 `WinnowApp.swift`, `CollectionView.swift`, `SidebarView.swift`, `SelfTest.swift`,
-`project.yml`, `Info.plist`.
+`project.yml`, `Info.plist`, and `README.md` — which got a fork notice at the
+top so the repository's landing page says what this fork adds.
 
 ## Ideas borrowed (no code copied)
 
